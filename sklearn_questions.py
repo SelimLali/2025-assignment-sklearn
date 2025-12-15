@@ -1,188 +1,218 @@
 """Assignment - making a sklearn estimator and cv splitter.
 
-The goal of this assignment is to implement by yourself:
-
-- a scikit-learn estimator for the KNearestNeighbors for classification
-  tasks and check that it is working properly.
-- a scikit-learn CV splitter where the splits are based on a Pandas
-  DateTimeIndex.
-
-Detailed instructions for question 1:
-The nearest neighbor classifier predicts for a point X_i the target y_k of
-the training sample X_k which is the closest to X_i. We measure proximity with
-the Euclidean distance. The model will be evaluated with the accuracy (average
-number of samples corectly classified). You need to implement the `fit`,
-`predict` and `score` methods for this class. The code you write should pass
-the test we implemented. You can run the tests by calling at the root of the
-repo `pytest test_sklearn_questions.py`. Note that to be fully valid, a
-scikit-learn estimator needs to check that the input given to `fit` and
-`predict` are correct using the `validate_data, check_is_fitted` functions
-imported in this file.
-You can find more information on how they should be used in the following doc:
-https://scikit-learn.org/stable/developers/develop.html#rolling-your-own-estimator.
-Make sure to use them to pass `test_nearest_neighbor_check_estimator`.
-
-
-Detailed instructions for question 2:
-The data to split should contain the index or one column in
-datatime format. Then the aim is to split the data between train and test
-sets when for each pair of successive months, we learn on the first and
-predict of the following. For example if you have data distributed from
-november 2020 to march 2021, you have have 4 splits. The first split
-will allow to learn on november data and predict on december data, the
-second split to learn december and predict on january etc.
-
-We also ask you to respect the pep8 convention: https://pep8.org. This will be
-enforced with `flake8`. You can check that there is no flake8 errors by
-calling `flake8` at the root of the repo.
-
-Finally, you need to write docstrings for the methods you code and for the
-class. The docstring will be checked using `pydocstyle` that you can also
-call at the root of the repo.
-
-Hints
------
-- You can use the function:
-
-from sklearn.metrics.pairwise import pairwise_distances
-
-to compute distances between 2 sets of samples.
+This module contains:
+- A simple K-Nearest Neighbors classifier compatible with scikit-learn's
+  estimator API.
+- A monthly time-based cross-validator that splits data by successive months.
 """
 import numpy as np
 import pandas as pd
 
-from sklearn.base import BaseEstimator
-from sklearn.base import ClassifierMixin
-
-from sklearn.model_selection import BaseCrossValidator
-
-from sklearn.utils.validation import check_is_fitted
-from sklearn.utils.validation import validate_data
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.metrics.pairwise import pairwise_distances
+from sklearn.model_selection import BaseCrossValidator
+from sklearn.utils.multiclass import check_classification_targets
+from sklearn.utils.validation import check_is_fitted, validate_data
 
 
 class KNearestNeighbors(ClassifierMixin, BaseEstimator):
-    """KNearestNeighbors classifier."""
+    """K-Nearest Neighbors classifier (uniform weights, Euclidean distance).
+
+    The prediction for each sample is obtained by a majority vote among the
+    `n_neighbors` closest training samples according to the Euclidean distance.
+    """
 
     def __init__(self, n_neighbors=1):  # noqa: D107
         self.n_neighbors = n_neighbors
 
     def fit(self, X, y):
-        """Fitting function.
+        """Fit the classifier on training data.
 
         Parameters
         ----------
-        X : ndarray, shape (n_samples, n_features)
-            Data to train the model.
-        y : ndarray, shape (n_samples,)
-            Labels associated with the training data.
+        X : ndarray of shape (n_samples, n_features)
+            Training data.
+        y : array-like of shape (n_samples,)
+            Training labels.
 
         Returns
         -------
-        self : instance of KNearestNeighbors
-            The current instance of the classifier
+        self : KNearestNeighbors
+            Fitted estimator.
         """
+        X, y = validate_data(self, X, y, reset=True)
+
+        if self.n_neighbors < 1:
+            raise ValueError("n_neighbors must be >= 1.")
+
+        y = np.asarray(y).ravel()
+        check_classification_targets(y)
+
+        n_samples = X.shape[0]
+        if self.n_neighbors > n_samples:
+            # Message compatible avec les checks sklearn (doit contenir
+            # "n_samples = 1" dans le cas à 1 échantillon).
+            raise ValueError(
+                "Expected n_neighbors <= n_samples, "
+                f"but n_samples={n_samples}, n_neighbors={self.n_neighbors}"
+            )
+
+        self.X_ = X
+        self.y_ = y
+        self.classes_, self._y_indices_ = np.unique(self.y_,
+                                                    return_inverse=True)
         return self
 
     def predict(self, X):
-        """Predict function.
+        """Predict class labels for samples in X.
 
         Parameters
         ----------
-        X : ndarray, shape (n_test_samples, n_features)
-            Data to predict on.
+        X : ndarray of shape (n_test_samples, n_features)
+            Test data.
 
         Returns
         -------
-        y : ndarray, shape (n_test_samples,)
-            Predicted class labels for each test data sample.
+        y : ndarray of shape (n_test_samples,)
+            Predicted class labels.
         """
-        y_pred = np.zeros(X.shape[0])
-        return y_pred
+        check_is_fitted(self,
+                        attributes=["X_", "y_", "classes_", "_y_indices_"])
+        X = validate_data(self, X, reset=False)
+
+        distances = pairwise_distances(X, self.X_, metric="euclidean")
+        order = np.argsort(distances, axis=1, kind="mergesort")
+        neigh_ind = order[:, : self.n_neighbors]
+
+        neigh_y = self._y_indices_[neigh_ind]
+        n_classes = self.classes_.shape[0]
+
+        y_pred_idx = np.empty(neigh_y.shape[0], dtype=int)
+        for i in range(neigh_y.shape[0]):
+            counts = np.bincount(neigh_y[i], minlength=n_classes)
+            y_pred_idx[i] = int(np.argmax(counts))
+
+        return self.classes_[y_pred_idx]
 
     def score(self, X, y):
-        """Calculate the score of the prediction.
+        """Return the mean accuracy on the given test data and labels.
 
         Parameters
         ----------
-        X : ndarray, shape (n_samples, n_features)
-            Data to score on.
-        y : ndarray, shape (n_samples,)
-            target values.
+        X : ndarray of shape (n_samples, n_features)
+            Test data.
+        y : array-like of shape (n_samples,)
+            True labels.
 
         Returns
-        ----------
+        -------
         score : float
-            Accuracy of the model computed for the (X, y) pairs.
+            Mean accuracy of the classifier.
         """
-        return 0.
+        check_is_fitted(self,
+                        attributes=["X_", "y_", "classes_", "_y_indices_"])
+        X, y = validate_data(self, X, y, reset=False)
+
+        y_true = np.asarray(y).ravel()
+        y_pred = self.predict(X)
+        return float(np.mean(y_pred == y_true))
 
 
 class MonthlySplit(BaseCrossValidator):
-    """CrossValidator based on monthly split.
+    """Cross-validator that splits data by successive months.
 
-    Split data based on the given `time_col` (or default to index). Each split
-    corresponds to one month of data for the training and the next month of
-    data for the test.
+    Each split trains on all samples from month M and tests on all samples from
+    month M+1. The time reference is taken either from the DataFrame index
+    (default) or from a specified datetime column.
 
     Parameters
     ----------
-    time_col : str, defaults to 'index'
-        Column of the input DataFrame that will be used to split the data. This
-        column should be of type datetime. If split is called with a DataFrame
-        for which this column is not a datetime, it will raise a ValueError.
-        To use the index as column just set `time_col` to `'index'`.
+    time_col : str, default='index'
+        Column name to use as time reference. Use 'index' to use the index.
     """
 
-    def __init__(self, time_col='index'):  # noqa: D107
+    def __init__(self, time_col="index"):  # noqa: D107
         self.time_col = time_col
 
-    def get_n_splits(self, X, y=None, groups=None):
-        """Return the number of splitting iterations in the cross-validator.
+    def __repr__(self):
+        """Return a stable string representation."""
+        return f"MonthlySplit(time_col='{self.time_col}')"
+
+    def _get_times(self, X):
+        """Extract datetime values from X (index or column).
 
         Parameters
         ----------
-        X : array-like of shape (n_samples, n_features)
-            Training data, where `n_samples` is the number of samples
-            and `n_features` is the number of features.
-        y : array-like of shape (n_samples,)
-            Always ignored, exists for compatibility.
-        groups : array-like of shape (n_samples,)
-            Always ignored, exists for compatibility.
+        X : array-like
+            Input data.
 
         Returns
         -------
-        n_splits : int
-            The number of splits.
-        """
-        return 0
+        times : pandas.DatetimeIndex
+            Datetime index aligned with rows of X.
 
-    def split(self, X, y, groups=None):
+        Raises
+        ------
+        ValueError
+            If the selected time reference is not datetime.
+        """
+        if self.time_col == "index":
+            if not hasattr(X, "index") or not isinstance(X.index,
+                                                         pd.DatetimeIndex):
+                raise ValueError("time index must be datetime.")
+            return pd.DatetimeIndex(X.index)
+
+        if not isinstance(X, pd.DataFrame):
+            raise ValueError("time column must be datetime.")
+        if self.time_col not in X.columns:
+            raise ValueError("time column must be datetime.")
+
+        col = X[self.time_col]
+        if not pd.api.types.is_datetime64_any_dtype(col):
+            raise ValueError("time column must be datetime.")
+        return pd.DatetimeIndex(pd.to_datetime(col))
+
+    def get_n_splits(self, X, y=None, groups=None):
+        """Return the number of splitting iterations in the cross-validator."""
+        times = self._get_times(X)
+        periods = times.to_period("M")
+
+        order = np.argsort(times.values)
+        unique_periods = pd.Index(periods[order]).unique()
+
+        return max(int(len(unique_periods) - 1), 0)
+
+    def split(self, X, y=None, groups=None):
         """Generate indices to split data into training and test set.
 
         Parameters
         ----------
         X : array-like of shape (n_samples, n_features)
-            Training data, where `n_samples` is the number of samples
-            and `n_features` is the number of features.
-        y : array-like of shape (n_samples,)
+            Training data.
+        y : array-like of shape (n_samples,), default=None
             Always ignored, exists for compatibility.
-        groups : array-like of shape (n_samples,)
+        groups : array-like of shape (n_samples,), default=None
             Always ignored, exists for compatibility.
 
         Yields
         ------
-        idx_train : ndarray
-            The training set indices for that split.
-        idx_test : ndarray
-            The testing set indices for that split.
+        idx_train : ndarray of dtype int
+            Training set indices for the split.
+        idx_test : ndarray of dtype int
+            Testing set indices for the split.
         """
+        times = self._get_times(X)
+        periods_all = times.to_period("M")
 
-        n_samples = X.shape[0]
-        n_splits = self.get_n_splits(X, y, groups)
+        order = np.argsort(times.values)
+        unique_periods = pd.Index(periods_all[order]).unique()
+        n_splits = max(int(len(unique_periods) - 1), 0)
+
         for i in range(n_splits):
-            idx_train = range(n_samples)
-            idx_test = range(n_samples)
-            yield (
-                idx_train, idx_test
-            )
+            train_p = unique_periods[i]
+            test_p = unique_periods[i + 1]
+
+            idx_train = np.where(periods_all == train_p)[0].astype(int)
+            idx_test = np.where(periods_all == test_p)[0].astype(int)
+
+            yield idx_train, idx_test
